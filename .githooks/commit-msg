@@ -1,0 +1,17 @@
+#!/bin/sh
+# Validate conventional commit format: <type>(<scope>): <description>
+# Supported types: feat, fix, docs, style, refactor, perf, test, build, ci, chore, revert
+msg_file="$1"
+first_line=$(grep -m1 -v '^\s*#' "$msg_file")
+if [ -z "$first_line" ]; then
+  echo "commit-msg: empty commit message" >&2
+  exit 1
+fi
+pattern='^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9_./-]+\))?!?: [A-Za-z0-9].{1,71}$'
+if ! printf '%s' "$first_line" | grep -qE "$pattern"; then
+  echo "commit-msg: not a conventional commit:" >&2
+  echo "  $first_line" >&2
+  echo "expected: <type>(<scope>): <description>" >&2
+  echo "  types: feat, fix, docs, style, refactor, perf, test, build, ci, chore, revert" >&2
+  exit 1
+fi

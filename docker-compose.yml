@@ -23,7 +23,7 @@ services:
       timeout: 5s
       retries: 5
   pybpm-api:
-    image: juanitomint/pybpm-api:latest
+    image: ghcr.io/juanitomint/pybpm-api:latest
     container_name: pybpm-api
     restart: unless-stopped
     ports:
@@ -44,7 +44,7 @@ services:
         condition: service_healthy
 
   pybpm-admin:
-    image: juanitomint/pybpm-admin:latest
+    image: ghcr.io/juanitomint/pybpm-admin:latest
     container_name: pybpm-admin
     environment:
       PYBPM_API_URL: http://pybpm-api:5000

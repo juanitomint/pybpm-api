@@ -24,8 +24,8 @@ class UpdateCaseRequest(BaseModel):
 
     status: str | None = Field(
         default=None,
-        pattern=r"^(open|running|paused|closed)$",
-        description="New status (e.g., 'open', 'running', 'paused', 'closed')",
+        pattern=r"^(open|closed|canceled|terminated)$",
+        description="New status (open|closed|canceled|terminated)",
     )
     data: dict[str, Any] | None = Field(
         default=None,

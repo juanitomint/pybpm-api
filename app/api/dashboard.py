@@ -40,6 +40,7 @@ from app.schemas.dashboard import (
 )
 from app.schemas.engine import TaskCompleteResponse
 from app.services.engine_service import get_engine_service
+from app.services.fsm import InvalidTransitionError, set_token_status
 
 logger = logging.getLogger(__name__)
 
@@ -137,14 +138,14 @@ def _task_status_conditions(user_id: int, status_filter: str | None = None) -> l
       ``pending``     → status IN ('user', 'pending') AND locked_by IS NULL  (unlocked, assigned to user)
       ``in_progress`` → status IN ('user', 'pending') AND locked_by IS NOT NULL  (locked by someone)
       ``validating``  → status='validating' AND assigned to user
-      ``done``        → status in ('finished', 'done') AND assigned to user
+      ``done``        → status='finished' AND assigned to user
     """
     assign_cond = _assign_contains(user_id)
     conditions: list = [assign_cond]
 
     if status_filter is None or status_filter == "all":
         # Default: return all active tasks (pending, in_progress, validating) — exclude done/finished
-        conditions.append(Token.status.notin_(["finished", "done"]))  # type: ignore[arg-type]
+        conditions.append(Token.status.notin_(["finished"]))
     elif status_filter == "pending" or status_filter == "user":
         # Unlocked tokens with status='user' or 'pending' — the pending column
         conditions.append(Token.status.in_(["user", "pending"]))
@@ -157,7 +158,7 @@ def _task_status_conditions(user_id: int, status_filter: str | None = None) -> l
         conditions.append(Token.status == "validating")
     elif status_filter in ("done", "finished"):
         conditions.append(
-            Token.status.in_(["finished", "done"])  # type: ignore[arg-type]
+            Token.status.in_(["finished"])
         )
     else:
         raise HTTPException(
@@ -437,7 +438,7 @@ async def dashboard_tasks(
             .outerjoin(BpmModel, Token.idwf == BpmModel.idwf)
             .outerjoin(User, Token.locked_by == User.idu)
             .where(and_(
-                Token.status.in_(["finished", "done"]),
+                Token.status.in_(["finished"]),
                 _assign_contains(user.idu),
             ))
             .order_by(Token.created_at.desc())
@@ -514,6 +515,12 @@ async def task_done(
             detail=f"Token '{body.resource_id}'@'{body.idwf}' not found in case '{body.case_id}'",
         )
 
+    if token.status not in ("pending", "waiting", "user", "validating"):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Token '{body.resource_id}' is '{token.status}'; only pending/waiting/user/validating tokens can be completed",
+        )
+
     await service.movenext(body.resource_id, body.idwf, body.case_id)
     await db.commit()
     return TaskCompleteResponse(ok=True, msg="Task completed successfully")
@@ -548,7 +555,10 @@ async def lock_task(
             detail=f"Token '{body.resource_id}'@'{body.idwf}' not found",
         )
 
-    token.status = "user"
+    try:
+        set_token_status(token, "user")
+    except InvalidTransitionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     token.locked_by = user.idu  # type: ignore[assignment]
     await db.commit()
 
@@ -591,7 +601,10 @@ async def unlock_task(
             detail=f"Token '{body.resource_id}'@'{body.idwf}' not found",
         )
 
-    token.status = "user"
+    try:
+        set_token_status(token, "user")
+    except InvalidTransitionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     token.locked_by = None  # type: ignore[assignment]
     await db.commit()
 
@@ -636,7 +649,10 @@ async def validate_task(
             detail=f"Token '{body.resource_id}'@'{body.idwf}' not found",
         )
 
-    token.status = "validating"  # type: ignore[assignment]
+    try:
+        set_token_status(token, "validating")
+    except InvalidTransitionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     await db.commit()
 
     return {

@@ -25,6 +25,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.token import Token, TokenHistory
+from app.services.fsm import InvalidTransitionError, set_token_status
 from app.schemas.token import TokenResponse
 
 logger = logging.getLogger(__name__)
@@ -429,7 +430,11 @@ async def update_token(
 
     # Update provided fields
     if request.status is not None:
-        token.status = request.status
+        try:
+            set_token_status(token, request.status)
+        except InvalidTransitionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
 
     if request.assign is not None:
         token.assign = request.assign

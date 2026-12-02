@@ -51,6 +51,8 @@ class TestEndTerminateEventSmoke:
             mock_result = MagicMock()
             mock_result.scalars.return_value = mock_scalars
 
+            mock_result.scalar_one_or_none = MagicMock(return_value=None)
+
             async def fake_execute(stmt):
                 return mock_result
 

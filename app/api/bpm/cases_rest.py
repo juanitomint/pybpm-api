@@ -16,12 +16,14 @@ import json
 import logging
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
-from sqlalchemy import delete as sa_delete, func, select
+from sqlalchemy import delete as sa_delete
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.case import BpmCase
 from app.models.token import Token
 from app.schemas.case import DeleteCaseResponse
+from app.services.fsm import InvalidTransitionError, set_case_status
 
 logger = logging.getLogger(__name__)
 
@@ -216,7 +218,13 @@ async def update_case(
 
     for field in ["status", "data", "parent_json", "locked_by"]:
         if field in case_data and case_data[field] is not None:
-            setattr(case, field, case_data[field])
+            if field == "status":
+                try:
+                    set_case_status(case, str(case_data[field]))
+                except InvalidTransitionError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+            else:
+                setattr(case, field, case_data[field])
 
     await db.commit()
     await db.refresh(case)

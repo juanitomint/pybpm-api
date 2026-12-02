@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 
+from sqlalchemy import delete as sa_delete
 from sqlalchemy import select as sa_select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -88,6 +89,17 @@ class SignalService:
             resource_id or "none",
         )
         return entry
+
+    async def consume_by_name(self, name: str) -> int:
+        """Delete all stored signals matching ``name`` (one-shot consumption).
+
+        Returns the number of rows deleted. A fired signal schedule consumes
+        the matching signals so they cannot be re-fired forever.
+        """
+        stmt = sa_delete(Signal).where(Signal.name == name)
+        result = await self.db.execute(stmt)  # type: ignore[misc]
+        await self.db.flush()
+        return result.rowcount or 0
 
     async def find_by_name(self, name: str) -> list[Signal]:
         """Fetch all signals matching a given name."""

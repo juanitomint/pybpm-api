@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.case import BpmCase
 from app.models.token import Token
+from app.services.fsm import InvalidTransitionError, set_case_status
 from app.schemas.case import (
     CaseRead,
     CasesListResponse,
@@ -459,7 +460,10 @@ async def update_case(
 
     # Update provided fields
     if request.status is not None:
-        case.status = request.status
+        try:
+            set_case_status(case, request.status)
+        except InvalidTransitionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     if request.data is not None:
         case.data = request.data
@@ -735,10 +739,15 @@ async def revert_model(
     new_status = "pending"
     if target_token.tasktype == "User":
         new_status = "user"
+    # Rollback is a deliberate re-open — bypass the transition guard for the
+    # target token (e.g. finished -> pending). Case status stays guarded.
     target_token.status = new_status
 
     # Set case status back to open
-    case.status = "open"
+    try:
+        set_case_status(case, "open")
+    except InvalidTransitionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     await db.commit()
 

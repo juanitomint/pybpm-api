@@ -35,8 +35,8 @@ class TokenUpdate(BaseModel):
 
     status: str | None = Field(
         default=None,
-        pattern=r"^(pending|waiting|finished)$",
-        description="New status (pending/waiting/finished)",
+        pattern=r"^(pending|waiting|user|validating|finished|stoped|canceled)$",
+        description="New status (validated by the FSM guard)",
     )
     assign: list[int] | None = Field(
         default=None, description="List of user IDs assigned to this token"

@@ -85,8 +85,23 @@ class SchedulerService:
         signal_fired = 0
         for schedule in due:
             try:
+                from app.models.case import BpmCase
                 from app.models.token import Token
                 from app.services.engine_service import EngineService
+
+                # Frozen case — let the schedule wait.
+                lock_stmt = sa_select(BpmCase.locked_by).where(
+                    BpmCase.idcase == schedule.case_id
+                )
+                locked_by = (await self.db.execute(lock_stmt)).scalar_one_or_none()
+                if locked_by is not None:
+                    logger.debug(
+                        "SchedulerService: skipping %s (case %s frozen by %s)",
+                        schedule.idschedule,
+                        schedule.case_id,
+                        locked_by,
+                    )
+                    continue
 
                 # Look up the waiting token for this schedule.
                 token_stmt = sa_select(Token).where(
@@ -181,8 +196,23 @@ class SchedulerService:
         fired_count = 0
         for schedule in signal_schedules:
             try:
+                from app.models.case import BpmCase
                 from app.services.engine_service import EngineService
                 from app.services.signal_service import SignalService
+
+                # Frozen case — let the schedule wait.
+                lock_stmt = sa_select(BpmCase.locked_by).where(
+                    BpmCase.idcase == schedule.case_id
+                )
+                locked_by = (await self.db.execute(lock_stmt)).scalar_one_or_none()
+                if locked_by is not None:
+                    logger.debug(
+                        "SchedulerService: skipping signal schedule %d (case %s frozen by %s)",
+                        schedule.idschedule,
+                        schedule.case_id,
+                        locked_by,
+                    )
+                    continue
 
                 # Extract signal name from schedule data_json (legacy PHP stores it under 'name' key).
                 data = schedule.data_json or {}
@@ -216,6 +246,9 @@ class SchedulerService:
                     .values(status="fired", updated_at=datetime.now(UTC))
                 )
                 await self.db.execute(update_stmt)  # type: ignore[misc]
+
+                # Consume the matched signals — one-shot semantics.
+                await signal_svc.consume_by_name(signal_name)
 
                 fired_count += 1
                 logger.info(
@@ -256,6 +289,21 @@ class SchedulerService:
                 "SchedulerService: cannot fire %s (status=%s)",
                 idschedule,
                 schedule.status if schedule else "missing",
+            )
+            return False
+
+        # Frozen case — do not advance.
+        from app.models.case import BpmCase
+        lock_stmt = sa_select(BpmCase.locked_by).where(
+            BpmCase.idcase == schedule.case_id
+        )
+        locked_by = (await self.db.execute(lock_stmt)).scalar_one_or_none()
+        if locked_by is not None:
+            logger.warning(
+                "SchedulerService: not firing %s (case %s frozen by %s)",
+                idschedule,
+                schedule.case_id,
+                locked_by,
             )
             return False
 

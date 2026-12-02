@@ -23,8 +23,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.bpm_model import BpmModel
+from app.models.case import BpmCase
 from app.models.token import Token, TokenHistory
+from app.services.fsm import set_case_status, set_token_status
 from extensions import get_async_db
+
+logger = logging.getLogger(__name__)
 
 
 class EngineService:
@@ -106,7 +110,7 @@ class EngineService:
 
         existing = await self.get_token(idwf, case_id, resource_id)
         if existing is not None:
-            existing.status = status
+            set_token_status(existing, status)
             if title:
                 existing.title = title
             existing.updated_at = datetime.now(UTC)
@@ -162,7 +166,7 @@ class EngineService:
 
     async def mark_token_finished(self, token: Token) -> None:
         """Mark a token as finished and record history."""
-        token.status = "finished"
+        set_token_status(token, "finished")
         token.run_count += 1
         token.updated_at = datetime.now(UTC)
         await self.db.flush()
@@ -200,7 +204,7 @@ class EngineService:
 
         changed = False
         if status_ is not None and token.status != status_:
-            token.status = status_
+            set_token_status(token, status_)
             changed = True
 
         if data is not None:
@@ -416,19 +420,18 @@ class EngineService:
             return False
 
         # No active tokens — close the case.
-        update_stmt = (
-            sa.update(BpmCase)
-            .where(
-                BpmCase.idcase == case_id,
-                BpmCase.idwf == idwf,
-            )
-            .values(
-                status="closed",
-                closer=closer_resource_id or "",
-                checkoutdate=datetime.now(UTC),
-            )
+        case_stmt = select(BpmCase).where(
+            BpmCase.idcase == case_id,
+            BpmCase.idwf == idwf,
         )
-        await self.db.execute(update_stmt)  # type: ignore[misc]
+        case_result = await self.db.execute(case_stmt)
+        case = case_result.scalar_one_or_none()
+        if case is None:
+            return False
+        set_case_status(case, "closed")
+        case.closer = closer_resource_id or ""
+        case.checkoutdate = datetime.now(UTC)
+        await self.db.flush()
         return True
 
     # -- Shape tree traversal ------------------------------------------------ #
@@ -548,7 +551,15 @@ class EngineService:
                 status="pending",
             )
 
-    # -- Engine loop --------------------------------------------------------- #
+    # -- Freeze helpers ———————————————————————————————————————————————————— #
+
+    async def get_case_locked_by(self, idcase: str) -> int | None:
+        """Return the user ID who holds the case lock, or None if unlocked."""
+        stmt = select(BpmCase.locked_by).where(BpmCase.idcase == idcase)
+        result = await self.db.execute(stmt)
+        return result.scalar_one_or_none()
+
+    # -- Engine loop ———————————————————————————————————————————————————————— #
 
     async def run_engine(
         self,
@@ -572,12 +583,26 @@ class EngineService:
         if model_row is None:
             return
 
+        # Frozen case — never advance while locked.
+        locked_by = await self.get_case_locked_by(idcase)
+        if locked_by is not None:
+            logger.info(
+                "run_engine: case %s is frozen (locked_by=%s) — aborting",
+                idcase,
+                locked_by,
+            )
+            return
+
         pending_statuses = ["pending", "waiting"]
         iteration = 0
         filter_statuses: list[str] = pending_statuses.copy()
 
         while iteration < max_iterations:
             iteration += 1
+
+            if await self.get_case_locked_by(idcase) is not None:
+                logger.info("run_engine: case %s frozen mid-run — aborting", idcase)
+                return
 
             # Fetch tokens matching current status filter.
             tokens = await self.get_pending_tokens(idwf, idcase, filter_statuses)

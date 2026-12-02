@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.bpm_model import BpmModel
 from app.models.case import BpmCase
 from app.models.token import Token
+from app.services.fsm import InvalidTransitionError, set_token_status
 from app.schemas.token import (
     TokenAssignRequest,
     TokenAssignResponse,
@@ -254,7 +255,10 @@ async def update_token(
     # Update provided fields
     if request.status is not None:
         old_status = token.status
-        token.status = request.status
+        try:
+            set_token_status(token, request.status)
+        except InvalidTransitionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         logger.info(f"Token {idtoken} status changed: {old_status} -> {request.status}")
 
     if request.assign is not None:

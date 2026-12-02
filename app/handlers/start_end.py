@@ -43,14 +43,15 @@ class StartNoneEventHandler:
 
         # Set case status to 'open' via ORM update.
         from app.models.case import BpmCase
+        from app.services.fsm import set_case_status
 
-        stmt = (
-            sa.update(BpmCase)
-            .where(BpmCase.idcase == case_id, BpmCase.idwf == idwf)
-            .values(status="open")
+        stmt = select(BpmCase).where(
+            BpmCase.idcase == case_id, BpmCase.idwf == idwf
         )
-        await service.db.execute(stmt)  # type: ignore[misc]
-        await service.db.flush()
+        case = (await service.db.execute(stmt)).scalar_one_or_none()
+        if case is not None:
+            set_case_status(case, "open")
+            await service.db.flush()
 
         # Forward via movenext.
         await service.movenext(token.resource_id, idwf, case_id)
@@ -319,14 +320,15 @@ class EndErrorEventHandler:
         case_id = token.case_id
 
         from app.models.case import BpmCase
+        from app.services.fsm import set_case_status
 
-        stmt = (
-            sa.update(BpmCase)
-            .where(BpmCase.idcase == case_id, BpmCase.idwf == idwf)
-            .values(status="canceled")
+        stmt = select(BpmCase).where(
+            BpmCase.idcase == case_id, BpmCase.idwf == idwf
         )
-        await service.db.execute(stmt)  # type: ignore[misc]
-        await service.db.flush()
+        case = (await service.db.execute(stmt)).scalar_one_or_none()
+        if case is not None:
+            set_case_status(case, "canceled")
+            await service.db.flush()
 
         return False
 
@@ -398,18 +400,22 @@ class EndTerminateEventHandler:
         active_tokens = result.scalars().all()
         for t in active_tokens:
             if t.status != "canceled":
+                # Mass-cancel in an end-event path — bypass transition guard.
                 t.status = "canceled"
                 t.external_data = cancel_data
                 t.updated_at = datetime.now(UTC)
         await service.db.flush()
 
         # 2. Mark case as terminated (archive/delete is deferred — no archive table yet).
-        update_stmt = (
-            sa.update(BpmCase)
-            .where(BpmCase.idcase == case_id, BpmCase.idwf == idwf)
-            .values(status="terminated")
+        from app.models.case import BpmCase as _BpmCase
+        from app.services.fsm import set_case_status
+
+        case_stmt = select(_BpmCase).where(
+            _BpmCase.idcase == case_id, _BpmCase.idwf == idwf
         )
-        await service.db.execute(update_stmt)  # type: ignore[misc]
+        case = (await service.db.execute(case_stmt)).scalar_one_or_none()
+        if case is not None:
+            set_case_status(case, "terminated")
         return False
 
 

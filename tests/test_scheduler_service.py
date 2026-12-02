@@ -645,7 +645,6 @@ async def test_dispatch_multiple_due_schedules(setup_test_db, _insert_schedule, 
 async def test_get_due_schedules(setup_test_db, _insert_schedule):
     """get_due_schedules returns only pending schedules with trigger_time <= NOW()."""
     factory = setup_test_db["factory"]
-    from app.models.event_schedule import EventSchedule as ScheduleModel
     from app.services.scheduler_service import SchedulerService
 
     # Insert a due schedule.

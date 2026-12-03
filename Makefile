@@ -5,6 +5,19 @@ GIT_COMMIT=$(shell git rev-parse --short HEAD)
 IMAGE_TAG ?= $(if $(GIT_LAST_TAG),$(GIT_LAST_TAG),$(GIT_COMMIT))
 help:
 	@grep -E '^[\/a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-20s\033[0m %s\n", $$1, $$2}'
+.PHONY: hooks
+hooks: ## Install pre-commit hooks (commitizen, ruff, hygiene)
+	uv run pre-commit install
+	uv run pre-commit install --hook-type commit-msg
+
+.PHONY: commit
+commit: ## Create a conventional commit (commitizen)
+	uv run cz commit
+
+.PHONY: release
+release: ## Bump version and create the v* tag (commitizen)
+	uv run cz bump
+
 .PHONY: deps
 deps:  ## Install dependencies using uv
 	uv sync --dev

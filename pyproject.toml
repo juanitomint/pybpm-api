@@ -29,6 +29,8 @@ dev = [
    "debugpy>=1.8.21",
    "httpie>=3.2.4",
    "pytest-xdist>=3.8.0",
+   "pre-commit>=4.7.0",
+   "commitizen>=4.20.1",
 ]
 
 [tool.ruff.lint]
@@ -45,3 +47,12 @@ ignore = [
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+
+[tool.commitizen]
+name = "cz_conventional_commits"
+version_provider = "uv"
+version_scheme = "pep440"
+tag_format = "v$version"
+bump_message = "chore(release): bump version to $new_version"
+update_changelog_on_bump = false
+major_version_zero = true

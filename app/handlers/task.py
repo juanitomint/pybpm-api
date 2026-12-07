@@ -18,8 +18,12 @@ from typing import Any
 import sqlalchemy as sa
 
 from app.api.bpm.engine import ENGINE_HANDLER_REGISTRY
-from app.handlers.eval_context import DataStorage, build_script_namespace
-from app.handlers.flow import _eval_script
+from app.services.runtime_service import (
+    RESERVED_DATA_KEYS,
+    ScriptData,
+    ScriptRuntimeError,
+    ScriptRuntimeService,
+)
 
 
 class TaskHandler:
@@ -27,7 +31,7 @@ class TaskHandler:
 
     Branches on ``shape.properties.tasktype`` and applies the matching behavior:
     User/Manual → mark status 'user' and stop (wait for manual POST).
-    Script → eval script string, store result in case data, movenext.
+    Script → delegate to ScriptRuntimeService (morty sandbox), persist result, movenext.
     Send → movenext (message dispatch deferred — no inbox service yet).
     Default → movenext.
 
@@ -253,42 +257,74 @@ class TaskHandler:
             return False
 
         if tasktype == "Script":
-            script_str = props.get("script", "")
+            # Execute the shape's script via the morty library (§1.2). The handler
+            # assembles the injection payload and persists the outcome; the
+            # runtime service executes the script in-process with the data
+            # passed to it (import morty — no network call).
+            from app.models.case import BpmCase
+
+            script_str = props.get("script") or ""
             operationref = props.get("operationref") or props.get("name", "result")
-            if script_str:
-                # Fetch current case data so scripts can read it via `ds`.
-                from app.models.case import BpmCase
-
-                fetch_stmt = sa.select(BpmCase.data).where(
-                    BpmCase.idcase == case_id,
-                    BpmCase.idwf == idwf,
+            if not (props.get("operationref") or props.get("name")):
+                raise ScriptRuntimeError(
+                    "Script task has no operationref: cannot persist script outcome."
                 )
-                current_data = await service.db.execute(fetch_stmt)  # type: ignore[misc]
-                current_data = current_data.scalar_one_or_none() or {}
-                if not isinstance(current_data, dict):
-                    current_data = {}
 
-                # Build execution namespace with ds + identifiers.
-                ns = build_script_namespace(token, current_data, transport_data)
-
-                # Evaluate script; _eval_script returns raw value (not coerced to bool).
-                result = _eval_script(script_str, ns)
-
-                # Sync any mutations the script made via `ds` back into case data.
-                ds_payload: dict[str, Any] = {}
-                ds_obj = ns.get("ds")
-                if isinstance(ds_obj, DataStorage):
-                    ds_payload = ds_obj._data
-                new_data = {**current_data, operationref: result, **ds_payload}
-                update_stmt = (
-                    sa.update(BpmCase)
-                    .where(
-                        BpmCase.idcase == case_id,
-                        BpmCase.idwf == idwf,
+            current_data = (
+                await service.db.execute(  # type: ignore[misc]
+                    sa.select(BpmCase.data).where(
+                        BpmCase.idcase == case_id, BpmCase.idwf == idwf
                     )
+                )
+            ).scalar_one_or_none()
+            if not isinstance(current_data, dict):
+                current_data = {}
+
+            case_data = ScriptData(
+                case_id=case_id,
+                idwf=idwf,
+                variables=current_data,
+                metadata={
+                    "resource_id": resource_id,
+                    "name": props.get("name", ""),
+                    "operationref": operationref,
+                    # Transport data collected from inbound shapes (legacy $data).
+                    "transport": transport_data or {},
+                },
+            )
+
+            reply = await ScriptRuntimeService().execute(
+                script_str, case_data.to_payload()
+            )
+
+            if reply is not None:
+                # DS.save equivalent: merge the script's updated variables back
+                # into case data (system fields excluded) and store the outcome
+                # under operationref.
+                new_data = dict(current_data)
+                # The reply carries the injected DS object itself — convert
+                # to a plain dict before merging (system fields excluded).
+                updated = reply.get("data")
+                if not isinstance(updated, dict):
+                    updated = dict(vars(updated))
+                new_data.update(
+                    {k: v for k, v in updated.items() if k not in RESERVED_DATA_KEYS}
+                )
+                # Uniform outcome contract: the result is whatever the script
+                # assigned to ``result`` (None if it never assigned) — stdout
+                # is diagnostics only, never persisted as the outcome.
+                result_value = reply.get("result")
+                # Normalize a returned data store (e.g. ``result = data``) so
+                # the persisted case data stays JSON-serializable.
+                if hasattr(result_value, "__dict__"):
+                    result_value = dict(vars(result_value))
+                new_data[operationref] = result_value
+                await service.db.execute(  # type: ignore[misc]
+                    sa.update(BpmCase)
+                    .where(BpmCase.idcase == case_id, BpmCase.idwf == idwf)
                     .values(data=new_data)
                 )
-                await service.db.execute(update_stmt)  # type: ignore[misc]
+
             await service.movenext(resource_id, idwf, case_id)
             return False
 

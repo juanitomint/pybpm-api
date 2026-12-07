@@ -27,28 +27,14 @@ def _safe_eval(expression: str, context: dict[str, Any] | None = None) -> bool:
         tree = ast.parse(expression.strip(), mode="eval")
         code = compile(tree, "<condition>", "eval")
         local_ns = dict(context) if context else {}
-        result = eval(code, {"__builtins__": {"True": True, "False": False, "bool": bool}}, local_ns)
+        result = eval(
+            code,
+            {"__builtins__": {"True": True, "False": False, "bool": bool}},
+            local_ns,
+        )
         return bool(result)
     except Exception:
         return False
-
-
-def _eval_script(expression: str, context: dict[str, Any] | None = None) -> Any:
-    """Evaluate a Python expression and return the raw value.
-
-    Same AST-parsing sandbox as ``_safe_eval`` but does **not** coerce to bool —
-    scripts can return ints, strings, dicts, etc. Raises are treated as falsy
-    (returns None) to match PHP's warning-and-continue behavior.
-    """
-    if not expression or not expression.strip():
-        return None
-    try:
-        tree = ast.parse(expression.strip(), mode="eval")
-        code = compile(tree, "<script>", "eval")
-        local_ns = dict(context) if context else {}
-        return eval(code, {"__builtins__": {"True": True, "False": False, "bool": bool}}, local_ns)
-    except Exception:
-        return None
 
 
 class SequenceFlowHandler:
@@ -122,7 +108,9 @@ class SequenceFlowHandler:
                 )
                 service.db.add(history)  # type: ignore[attr-defined]
                 await service.db.flush()
-                token.status = "stoped"  # type: ignore[attr-defined]
+                from app.services.fsm import set_token_status
+
+                set_token_status(token, "stoped")
                 return False
 
         # None or Default — always movenext.

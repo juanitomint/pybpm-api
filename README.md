@@ -17,7 +17,7 @@ graph TB
     subgraph API["pybpm-api FastAPI (Port 5000)"]
         MW[Middleware<br/>CORS / NoCache]
         R[Router<br/>/auth / /bpm / /dashboard<br/>/inbox / /events<br/>/users / /groups<br/>/rbac / /admin]
-        
+
         subgraph Services["Service Layer"]
             ES[EngineService]
             BS[BpmService]
@@ -25,7 +25,7 @@ graph TB
             IS[InboxService]
             MS[ModelService]
         end
-        
+
         subgraph Handlers["Handler Layer"]
             FH[Flow Handlers]
             GH[Gate Handlers]
@@ -34,13 +34,13 @@ graph TB
             SE[Start/End Handlers]
             SH[Subprocess Handler]
         end
-        
+
         subgraph Persistence["Persistence"]
             DB[(PostgreSQL<br/>/ SQLite)]
             SVG[(SVG Files)]
             SCH[APScheduler<br/>60s poll]
         end
-        
+
         MW --> R
         R --> Services
         Services --> Handlers
@@ -129,8 +129,7 @@ pybpm-api/
 │   │   ├── task.py          # User/Manual/Script/Send/Receive task types
 │   │   ├── event.py         # Intermediate events (timer, message, signal, error, etc.)
 │   │   ├── start_end.py     # StartNone/Message/Timer, EndNone/Message/Error/Cancel/Terminate
-│   │   ├── subproc.py       # CollapsedSubprocess (child case delegation)
-│   │   └── eval_context.py  # Script execution namespace builder
+│   │   └── subproc.py       # CollapsedSubprocess (child case delegation)
 │   ├── models/
 │   │   ├── base.py          # SQLAlchemy DeclarativeBase
 │   │   ├── bpm_model.py     # BpmModel — BPMN model JSON + SVG storage
@@ -164,14 +163,15 @@ pybpm-api/
 │       ├── user_service.py
 │       ├── group_service.py
 │       ├── rbac_service.py
-│       └── profile_service.py
+│       ├── profile_service.py
+│       └── runtime_service.py # Script tasks via morty sandbox (§1.2)
 ├── tests/
 │   ├── conftest.py
 │   ├── test_engine_service.py
 │   ├── test_flow_handlers.py
 │   ├── test_gate_handlers.py
 │   ├── test_task_handlers.py
-│   ├── test_eval_context.py
+│   ├── test_runtime_service.py
 │   ├── test_cancel_logic.py
 │   ├── test_dashboard_lock_unlock.py
 │   ├── test_dashboard_tasks.py
@@ -199,24 +199,24 @@ The engine processes BPMN 2.0 models by dispatching tokens through a registry of
 ```mermaid
 graph LR
     HR[ENGINE_HANDLER_REGISTRY<br/>stencil_id → handler]
-    
+
     HR --> Start[Start/End Handlers]
     HR --> Gate[Gate Handlers]
     HR --> Event[Event Handlers]
     HR --> Flow[Flow Handlers]
     HR --> Task[Task Handler]
     HR --> Subproc[Subprocess Handler]
-    
+
     Start --> SN[StartNoneEvent]
     Start --> SM[StartMessageEvent]
     Start --> ST[StartTimerEvent]
     Start --> SG[GenericStart*]
-    
+
     Gate --> PG[ParallelGateway]
     Gate --> EG[ExclusiveDBGateway]
     Gate --> GB[EventbasedGateway]
     Gate --> GG[GenericGateway*]
-    
+
     Event --> ITE[IntermediateTimerEvent]
     Event --> IME[IntermediateMessageEvent]
     Event --> ISG[IntermediateSignalEvent]
@@ -225,12 +225,12 @@ graph LR
     Event --> IMT[IntermediateMessageThrowing]
     Event --> ILT[IntermediateLinkThrowing]
     Event --> IST[IntermediateSignalThrowing]
-    
+
     Flow --> SF[SequenceFlow]
     Flow --> MF[MessageFlow]
-    
+
     Task --> TK[Task<br/>User/Manual/Script/Send/Receive]
-    
+
     Subproc --> CS[CollapsedSubprocess]
     Subproc --> IS[InlineSubprocess]
 ```
@@ -248,17 +248,17 @@ sequenceDiagram
     Client->>API: POST /bpm/engine/run/{idwf}/{idcase}
     API->>DB: Load model + case
     DB-->>API: model JSON, case data
-    
+
     loop Engine Loop (iterative)
         API->>ES: find pending tokens
         ES->>DB: query tokens where status='pending'
         DB-->>ES: pending tokens
-        
+
         loop For each token
             ES->>HR: lookup handler by stencil_id
             HR-->>ES: ShapeHandler class
             ES->>HR: handler.handle(token, shape, service)
-            
+
             alt handler returns True (consumed)
                 Note over ES,HR: Token processed, no movenext
             else handler returns False
@@ -266,10 +266,10 @@ sequenceDiagram
                 DB-->>ES: updated tokens
             end
         end
-        
+
         ES->>DB: persist token state
     end
-    
+
     API-->>Client: RunResponse {ok: true}
 ```
 

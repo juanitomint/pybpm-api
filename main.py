@@ -14,6 +14,7 @@ from app.api.bpm.cases_rest import router as cases_rest_router
 from app.api.bpm.engine import router as engine_router
 from app.api.bpm.event_schedule import router as event_schedule_router
 from app.api.bpm.repository import router as bpm_router
+from app.api.bpm.script_test import router as script_test_router
 from app.api.bpm.tokens import router as token_manager_router
 from app.api.dashboard import router as dashboard_router
 from app.api.groups import router as groups_router
@@ -22,8 +23,8 @@ from app.api.profile import router as profile_router
 from app.api.rbac import router as rbac_router
 from app.api.users import router as users_router
 from app.core.logging import build_uvicorn_log_config
-from app.services.rbac_service import RbacService
 from app.core.scheduler import start_scheduler, stop_scheduler
+from app.services.rbac_service import RbacService
 from extensions import _async_engine as engine
 
 SVG_DIR = "static/svg"
@@ -99,6 +100,8 @@ async def lifespan(app: FastAPI):
     yield
 
     stop_scheduler(app)
+
+
 app = FastAPI(
     title="PyBPM API",
     version="0.1.0",
@@ -150,6 +153,7 @@ app.include_router(engine_router)
 app.include_router(cases_router)
 app.include_router(cases_rest_router)
 app.include_router(token_manager_router)
+app.include_router(script_test_router)
 app.include_router(dashboard_router)
 app.include_router(inbox_router)  # TEMP DISABLED
 app.include_router(event_schedule_router)

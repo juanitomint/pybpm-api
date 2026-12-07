@@ -6,6 +6,7 @@ test client's dependency override.
 """
 
 import sys
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -38,9 +39,9 @@ async def setup_test_db():
     """
     import bcrypt as _bcrypt
 
-    # Unique per-test SQLite file to avoid collisions when loops share addresses.
-    db_path = f"sqlite+aiosqlite:///test_{uuid.uuid4().hex}.db"
-    db_file = Path(db_path.split("///")[1])
+    # Per-test SQLite files go on tmpfs: the workspace partition costs ~200 ms per sqlite commit, /tmp is RAM-backed.
+    db_file = Path(tempfile.gettempdir()) / f"test_{uuid.uuid4().hex}.db"
+    db_path = f"sqlite+aiosqlite:///{db_file}"
     engine = create_async_engine(db_path, echo=False)
     factory = async_sessionmaker(bind=engine, class_=AsyncSession)
     _state._factory = factory  # type: ignore[attr-defined]

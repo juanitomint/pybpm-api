@@ -10,13 +10,13 @@ dedicated implementation (InclusiveGateway).
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import sqlalchemy as sa
 
-from app.handlers.flow import _safe_eval
 from app.api.bpm.engine import ENGINE_HANDLER_REGISTRY
-import re
+from app.handlers.flow import _safe_eval
 
 # -- ParallelGateway -------------------------------------------------------- #
 
@@ -111,7 +111,20 @@ def _parse_condition(cond_str: str) -> tuple[str, str]:
 
 #: Keywords/operators that indicate gates_assignments is a full expression, not a key name.
 _EXPRESSION_OPS = frozenset(
-    ("==", "!=", "<>", ">=", "<=", ">", "<", " in ", " not in ", " and ", " or ", " not ")
+    (
+        "==",
+        "!=",
+        "<>",
+        ">=",
+        "<=",
+        ">",
+        "<",
+        " in ",
+        " not in ",
+        " and ",
+        " or ",
+        " not ",
+    )
 )
 
 
@@ -124,7 +137,7 @@ def _is_expression(s: str) -> bool:
     """
     if any(op in s for op in _EXPRESSION_OPS):
         return True
-    return bool(re.search(r'\bnot\b', s))
+    return bool(re.search(r"\bnot\b", s))
 
 
 def _make_eval_str(assignment_expr: str, op: str, rhs: str, case_data: dict) -> str:
@@ -144,14 +157,18 @@ def _make_eval_str(assignment_expr: str, op: str, rhs: str, case_data: dict) -> 
         return f"bool({assignment_expr}) != {rhs_bool}"
 
     # Strip $ prefix (legacy PHP variable reference) when treating as key name.
-    lookup_expr = assignment_expr.lstrip('$') if not _is_expression(assignment_expr) else assignment_expr
+    lookup_expr = (
+        assignment_expr.lstrip("$")
+        if not _is_expression(assignment_expr)
+        else assignment_expr
+    )
     lhs_value = case_data.get(lookup_expr)
 
     # Case: lhs is a list → use ``in`` operator.
     # Convert list elements to strings (mirrors PHP loose comparison).
     if isinstance(lhs_value, list):
         str_list = [str(x) for x in lhs_value]
-        return f"'{rhs}' in {repr(str_list)}"
+        return f"'{rhs}' in {str_list!r}"
 
     # Case: lhs is a bool → use ``is`` comparison.
     if isinstance(lhs_value, bool):
@@ -162,7 +179,7 @@ def _make_eval_str(assignment_expr: str, op: str, rhs: str, case_data: dict) -> 
 
     # Case: rhs is a comma-separated string → check if lhs is in the list (PHP in_array semantics).
     if isinstance(rhs, str) and "," in rhs:
-        return f"{repr(str(lhs_value))} in {repr(rhs.split(','))}"
+        return f"{str(lhs_value)!r} in {rhs.split(',')!r}"
 
     # Case: lhs is a comma-separated string → split and ``in``.
     if isinstance(lhs_value, str) and "," in lhs_value:
@@ -217,9 +234,6 @@ class ExclusiveDatabasedGatewayHandler:
         fetched = await service.db.execute(fetch_stmt)  # type: ignore[misc]
         case_data = fetched.scalar_one_or_none() or {}
 
-
-
-
         outgoing = shape.get("outgoing") or []
         results: dict[
             str, tuple[dict, bool]
@@ -261,7 +275,6 @@ class ExclusiveDatabasedGatewayHandler:
             if eval_result:
                 match_count += 1
             results[out_rid] = (out_shape, bool(eval_result))
-
 
         # If nothing matched, look for a Default-condition outgoing flow.
         if match_count == 0:
@@ -399,7 +412,9 @@ class InclusiveGatewayHandler:
                     continue
 
                 out_props = out_shape.get("properties") or {}
-                cond_str = getattr(out_props.get("conditionexpression"), "value", None) or (
+                cond_str = getattr(
+                    out_props.get("conditionexpression"), "value", None
+                ) or (
                     out_props.get("conditionexpression")
                     if isinstance(out_props.get("conditionexpression"), str)
                     else ""
@@ -602,7 +617,9 @@ class EventbasedGatewayHandler:
                 continue
 
             catcher_ref = flow_outgoing[0]
-            catcher_rid = catcher_ref.get("resourceId") if isinstance(catcher_ref, dict) else None
+            catcher_rid = (
+                catcher_ref.get("resourceId") if isinstance(catcher_ref, dict) else None
+            )
             if not catcher_rid:
                 continue
 
@@ -629,17 +646,13 @@ class EventbasedGatewayHandler:
                 # This catcher's event has fired — exclusive selection.
                 fired_flow = out_ref
                 # Mark the flow token as finished (mirrors legacy line 330).
-                await service._set_token_status(
-                    idwf, case_id, out_rid, "finished"
-                )
+                await service._set_token_status(idwf, case_id, out_rid, "finished")
             else:
                 # Still pending/waiting — collect catcher rid for cancellation.
                 pending_catchers.append(catcher_rid)
 
         # Set gateway to 'waiting' — it suspends until a catcher fires.
-        await service._set_token_status(
-            idwf, case_id, resource_id, "waiting"
-        )
+        await service._set_token_status(idwf, case_id, resource_id, "waiting")
 
         if fired_flow is not None:
             # One catcher has finished — cancel all pending catchers.
@@ -653,14 +666,16 @@ class EventbasedGatewayHandler:
                 )
 
             # Mark gateway as finished.
-            await service._set_token_status(
-                idwf, case_id, resource_id, "finished"
-            )
+            await service._set_token_status(idwf, case_id, resource_id, "finished")
 
             # Record history for the winning flow.
             from app.models.token import TokenHistory
 
-            chosen_flow_props = (fired_flow.get("outgoing") or [{}])[0].get("properties") if fired_flow.get("outgoing") else {}
+            chosen_flow_props = (
+                (fired_flow.get("outgoing") or [{}])[0].get("properties")
+                if fired_flow.get("outgoing")
+                else {}
+            )
             history = TokenHistory(
                 idwf=idwf,
                 case_id=case_id,
@@ -676,13 +691,16 @@ class EventbasedGatewayHandler:
             service.db.add(history)
 
             # Advance through the winning flow.
-            winning_rid = (fired_flow.get("outgoing") or [{}])[0].get("resourceId") if fired_flow.get("outgoing") else None
+            winning_rid = (
+                (fired_flow.get("outgoing") or [{}])[0].get("resourceId")
+                if fired_flow.get("outgoing")
+                else None
+            )
             if winning_rid:
                 await service.movenext(winning_rid, idwf, case_id)
         # else: no catcher fired yet — gateway stays 'waiting' for next engine iteration
 
         return False
-
 
 
 # -- Auto-registration at import time --------------------------------------- #

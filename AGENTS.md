@@ -19,6 +19,7 @@ A high-performance **FastAPI** backend for the BPM suite. It utilizes **SQLAlche
 pybpm-api/
 ├── main.py                 # FastAPI app, middleware, router wiring
 ├── config.py               # Pydantic-settings-style Config class
+├── morty.py                # In-process script execution sandbox (import morty)
 ├── extensions.py           # Async engine/session factories, DB deps
 ├── conftest.py             # Root-level pytest fixtures
 ├── pyproject.toml          # Dependencies + tool config
@@ -58,8 +59,7 @@ pybpm-api/
 │   │   ├── task.py         # User/Manual/Script/Send/Receive task types
 │   │   ├── event.py        # Intermediate events (timer, message, signal, error, etc.)
 │   │   ├── start_end.py    # StartNone/Message/Timer, EndNone/Message/Error/Cancel/Terminate
-│   │   ├── subproc.py      # CollapsedSubprocess (child case delegation)
-│   │   └── eval_context.py # Script execution namespace builder
+│   │   └── subproc.py      # CollapsedSubprocess (child case delegation)
 │   ├── models/
 │   │   ├── base.py         # SQLAlchemy DeclarativeBase
 │   │   ├── bpm_model.py    # BpmModel — BPMN model JSON + SVG storage
@@ -95,7 +95,8 @@ pybpm-api/
 │       ├── user_service.py
 │       ├── group_service.py
 │       ├── rbac_service.py
-│       └── profile_service.py
+│       ├── profile_service.py
+│       └── runtime_service.py # Script tasks via morty sandbox (§1.2)
 ├── migrations/              # Alembic migration files
 │   ├── env.py
 │   ├── script.py.mako
@@ -109,7 +110,7 @@ pybpm-api/
 │   ├── test_flow_handlers.py
 │   ├── test_gate_handlers.py
 │   ├── test_task_handlers.py
-│   ├── test_eval_context.py
+│   ├── test_runtime_service.py
 │   ├── test_cancel_logic.py
 │   ├── test_dashboard_lock_unlock.py
 │   ├── test_dashboard_tasks.py
@@ -255,7 +256,7 @@ Ruff enforces style rules and formatting. It is configured in `ruff.toml`.
 
 Use **Conventional Commits** with **Semantic Versioning**. All git operations run from within `pybpm-api/` — never in the parent workspace folder.
 
-A Conventional Commits validator at `.githooks/commit-msg` rejects non-conforming messages automatically.
+pre-commit runs the commitizen hook (it rejects non-conforming messages) plus ruff and hygiene checks on every commit. `make hooks` installs the hooks locally; `make commit` opens the interactive conventional-commit flow and `make release` (`uv run cz bump`) bumps the version and creates the `v*` tag.
 
 ### Commit format
 ```
@@ -277,3 +278,12 @@ Types: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`
 - **MAJOR** — incompatible API changes (`BREAKING CHANGE:` footer or `!` after type)
 - **MINOR** — new functionality added backwards-compatibly
 - **PATCH** — backward-compatible bug fixes
+
+## Known Gaps (open porting items)
+
+Residual unimplemented items from the legacy PHP → Python port (specs: former ENGINE-MAIN-LOOP.md / EXCLUSIVE_DATABASE_GATEWAY.md, deleted 2026-11-08 after consolidation):
+
+- **Gate manual `assign()`** — when an Exclusive_Databased_Gateway has conditions on outgoing flows but none match (`match_count == 0`), the handler must call `service.assign()` to hand the gate token to a user (tasktype `User`, status `'user'`) so a human decides; currently it sets the status without the assign() call.
+- **Gate locale-aware true/false** — legacy converts language-specific strings before comparison (`verdadero`/`falso`, etc.); current code matches only English values (`true`, `1`, `yes`). Add a locale mapping driven by config.
+- **Conditional expression sandboxing** — replace bare `eval()` with the restricted variable-lookup namespace used in flows (`_safe_eval`) everywhere expressions are evaluated.
+- **Engine observability/perf (open)** — structured logging for engine run cycles; profile `engine.run` on large models (>100 shapes) and fix N+1 patterns in `get_inbound_shapes`/`get_shape_byname`; consider batched movenext (process all pending tokens in one transaction).

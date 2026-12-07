@@ -1,15 +1,17 @@
 """Tests for Task shape handler.
 
-Covers User/Manual (stop), Script (eval + advance), and default movenext paths.
+Covers User/Manual (stop), Script (morty runtime delegation + advance), and default movenext paths.
 Mirrors the test pattern in ``tests/test_flow_handlers.py`` — mocked service,
 constructed token/shape dicts, await handle(), assert on call args.
 """
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock
+import json
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import sqlalchemy as sa
 
 
 @pytest.fixture
@@ -25,7 +27,11 @@ def mock_service():
     # Mock the SQLAlchemy update.execute chain so handlers can call it without
     # a real DB session. We capture calls for assertions but don't actually run SQL.
     mock_result = AsyncMock()
-    mock_result.scalar_one_or_none.return_value = None
+    # Sync result accessors — SQLAlchemy Result methods are sync after await execute().
+    mock_result.scalar_one_or_none = MagicMock(return_value=None)
+    scalars_mock = MagicMock()
+    scalars_mock.all.return_value = []
+    mock_result.scalars = MagicMock(return_value=scalars_mock)
     service.db.execute = AsyncMock(return_value=mock_result)
     service.db.flush = AsyncMock()
 
@@ -75,28 +81,120 @@ class TestTaskHandlerUserStopsExecution:
         # Token status='user' update goes through service.db.execute.
         assert mock_service.db.execute.call_count >= 1
 
-    async def test_script_task_evaluates_and_advances(self, mock_service, task_token):
+    async def test_script_task_delegates_to_runtime_service(
+        self, mock_service, task_token
+    ):
         shape = _make_shape(
             "Script",
             looptype="Standard",
-            script="return 42",
+            script="print('hi')",
             operationref="myvar",
         )
 
         from app.handlers.task import TaskHandler
+        from app.services.runtime_service import _build_ds
 
         handler = TaskHandler()
-        await handler.handle(task_token, shape, mock_service)
+        with patch(
+            "app.services.runtime_service.ScriptRuntimeService.execute",
+            new_callable=AsyncMock,
+        ) as mock_execute:
+            # The runtime replies with the injected DS object itself.
+            mock_execute.return_value = {
+                "result": "hi\n",
+                "data": _build_ds(
+                    {
+                        "case_id": "case-123",
+                        "idwf": "test-model",
+                        "metadata": {},
+                        "b": 2,
+                    }
+                ),
+            }
+            await handler.handle(task_token, shape, mock_service)
 
-        # Script task must call movenext (auto-advance after eval).
+        # Delegates to the morty runtime service with script + injection payload.
+        mock_execute.assert_awaited_once()
+        args = mock_execute.call_args[0]
+        assert args[0] == "print('hi')"  # script string from shape properties
+        data = args[1]  # injection payload dict assembled by the handler
+        assert data["case_id"] == "case-123"
+        assert data["idwf"] == "test-model"
+        metadata = data["metadata"]
+        assert metadata["resource_id"] == "task-shape-1"
+        assert metadata["operationref"] == "myvar"  # explicit operationref wins
+
+        # Result persisted back to BpmCase.data under the operationref key.
+        case_updates = [
+            c.args[0]
+            for c in mock_service.db.execute.call_args_list
+            if isinstance(c.args[0], sa.Update) and "cases" in str(c.args[0]).lower()
+        ]
+        assert len(case_updates) == 1
+        params = case_updates[0].compile().params
+        assert params["data"] == {"myvar": "hi\n", "b": 2}
+
+        # Auto-advance after execution.
         assert mock_service.movenext.call_count == 1
         movenext_args = mock_service.movenext.call_args
         assert movenext_args[0][0] == "task-shape-1"  # resource_id
 
-        # The Script branch also issues a case-data update. Verify execute was
-        # called for the BpmCase UPDATE (distinct from Token status update).
-        exec_calls = mock_service.db.execute.call_args_list
-        assert len(exec_calls) >= 2  # one for external_data, one for case data
+    @pytest.mark.asyncio
+    async def test_script_result_is_persisted_as_json_native_dict(
+        self, mock_service, task_token
+    ):
+        shape = _make_shape(
+            "Script",
+            looptype="Standard",
+            script="result = data",
+            operationref="myvar",
+        )
+
+        from app.handlers.task import TaskHandler
+        from app.services.runtime_service import _build_ds
+
+        handler = TaskHandler()
+        with patch(
+            "app.services.runtime_service.ScriptRuntimeService.execute",
+            new_callable=AsyncMock,
+        ) as mock_execute:
+            # A script assigning the data store itself to ``result``.
+            mock_execute.return_value = {
+                "result": _build_ds(
+                    {
+                        "case_id": "case-123",
+                        "idwf": "test-model",
+                        "metadata": {},
+                        "Score": 5,
+                    }
+                ),
+                "data": _build_ds(
+                    {
+                        "case_id": "case-123",
+                        "idwf": "test-model",
+                        "metadata": {},
+                        "Score": 5,
+                    }
+                ),
+            }
+            await handler.handle(task_token, shape, mock_service)
+
+        case_updates = [
+            c.args[0]
+            for c in mock_service.db.execute.call_args_list
+            if isinstance(c.args[0], sa.Update) and "cases" in str(c.args[0]).lower()
+        ]
+        assert len(case_updates) == 1
+        params = case_updates[0].compile().params
+        # The result is persisted as a plain dict — no DS instance reaches
+        # the JSON column.
+        assert params["data"]["myvar"] == {
+            "case_id": "case-123",
+            "idwf": "test-model",
+            "metadata": {},
+            "Score": 5,
+        }
+        assert json.loads(json.dumps(params["data"])) == params["data"]
 
 
 class TestTaskHandlerSendMovenexts:
@@ -170,7 +268,14 @@ class TestCallacitivitySubstitution:
 
         mock_service.get_shapes_by_property = fake_get_shapes_by_property
 
-        await handler.handle(task_token, shape, mock_service)
+        with patch(
+            "app.services.runtime_service.ScriptRuntimeService.execute",
+            new_callable=AsyncMock,
+        ) as mock_execute:
+            # The shape has no script — the real service replies None
+            # (empty-script no-op) and the handler skips the merge.
+            mock_execute.return_value = None
+            await handler.handle(task_token, shape, mock_service)
 
         # Outgoing edges should have been swapped to the concrete shape's outgoing.
         assert shape["outgoing"] == [{"resourceId": "concrete-out"}], (
@@ -190,7 +295,7 @@ class TestOutgoingTimerPreCreation:
 
         handler = TaskHandler()
 
-        shape = _make_shape("Script", looptype="Standard")
+        shape = _make_shape("Script", looptype="Standard", operationref="myvar")
         shape["outgoing"] = [
             {"resourceId": "next-task"},
             {"resourceId": "timer-event"},
@@ -215,10 +320,20 @@ class TestOutgoingTimerPreCreation:
             created.append(kwargs)
 
         mock_service.create_token = capture_create
-        mock_service.db.execute = AsyncMock()  # type: ignore[assignment]
+        exec_result = MagicMock()
+        exec_result.scalar_one_or_none.return_value = None
+        exec_result.scalars.return_value.all.return_value = []
+        mock_service.db.execute = AsyncMock(return_value=exec_result)  # type: ignore[assignment]
         mock_service.get_token.return_value = None  # no existing token on timer target
 
-        await handler.handle(task_token, shape, mock_service)
+        with patch(
+            "app.services.runtime_service.ScriptRuntimeService.execute",
+            new_callable=AsyncMock,
+        ) as mock_execute:
+            # The shape has no script — the real service replies None
+            # (empty-script no-op) and the handler skips the merge.
+            mock_execute.return_value = None
+            await handler.handle(task_token, shape, mock_service)
 
         # Timer event should have a pending token created.
         assert len(created) == 1

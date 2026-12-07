@@ -1,5 +1,6 @@
 """Integration tests for RBAC paths endpoint (PUT /rbac/paths)."""
 
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -19,8 +20,9 @@ project_root = Path(__file__).parent.parent
 @pytest.fixture(scope="function", autouse=True)
 async def setup_test_db():
     """Create tables in a per-test SQLite for each test function."""
-    db_path = f"sqlite+aiosqlite:///test_{uuid.uuid4().hex}.db"
-    db_file = Path(db_path.split("///")[1])
+    # Per-test SQLite files go on tmpfs (see conftest.py for why).
+    db_file = Path(tempfile.gettempdir()) / f"test_{uuid.uuid4().hex}.db"
+    db_path = f"sqlite+aiosqlite:///{db_file}"
     engine = create_async_engine(db_path, echo=False)
     factory = async_sessionmaker(bind=engine, class_=AsyncSession)
 

@@ -49,6 +49,7 @@ from app.schemas.engine import (
     TaskCompleteResponse,
 )
 from app.services.engine_service import EngineService, get_engine_service
+from app.services.fsm import set_token_status
 from extensions import get_async_db
 
 logger = logging.getLogger(__name__)
@@ -166,6 +167,7 @@ async def newcase(
         initiator_id=user.idu if user else None,
         run_manual=body.manual,
     )
+    service.db.add(case)
 
     # 4. Find start shapes and place tokens (Startcase logic from legacy L128-176).
     start_shapes = await service.get_start_shapes(body.idwf)
@@ -188,7 +190,6 @@ async def newcase(
                 status="pending",
                 title=shape.get("properties", {}).get("name"),
             )
-
 
     # 5. Save the case record (flush + commit — flush alone won't persist).
     await service.db.flush()
@@ -624,7 +625,7 @@ async def gate_decision(
     # Mark gate as finished (mirrors PHP L449-452)
     from datetime import UTC, datetime
 
-    token.status = "finished"
+    set_token_status(token, "finished")
     token.run_count = (token.run_count or 0) + 1
     token.check_date = datetime.now(UTC)
     await service.db.flush()
@@ -717,7 +718,7 @@ async def task_complete(
     if token.status != "finished":
         from datetime import UTC, datetime
 
-        token.status = "finished"
+        set_token_status(token, "finished")
         token.run_count = (token.run_count or 0) + 1
         token.check_date = datetime.now(UTC)
         await service.db.flush()

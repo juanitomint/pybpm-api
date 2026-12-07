@@ -21,6 +21,8 @@ def mock_service():
     service.get_previous = AsyncMock(return_value=[])
     service.get_token = AsyncMock(return_value=None)
     service.get_shape = AsyncMock(return_value=None)
+    service.upsert_token = AsyncMock()
+    service.mark_token_finished = AsyncMock()
 
     # Build db mock chain explicitly so attribute assignment persists.
     real_db = MagicMock()
@@ -407,7 +409,9 @@ class TestInclusiveGatewayZeroMatches:
 
 class TestInclusiveGatewayInboundSync:
     @pytest.mark.asyncio
-    async def test_no_assignment_all_inbound_finished(self, mock_service, gateway_token):
+    async def test_no_assignment_all_inbound_finished(
+        self, mock_service, gateway_token
+    ):
         """Inbound sync: all finished → advances."""
         shape = {
             "resourceId": "gw-shape-1",
@@ -431,7 +435,9 @@ class TestInclusiveGatewayInboundSync:
 
 class TestInclusiveGatewayManualGate:
     @pytest.mark.asyncio
-    async def test_no_assignment_with_conditions_sets_user(self, mock_service, gateway_token):
+    async def test_no_assignment_with_conditions_sets_user(
+        self, mock_service, gateway_token
+    ):
         """No assignment but outgoing has condition → manual gate (user status)."""
         shape = {
             "resourceId": "gw-shape-1",

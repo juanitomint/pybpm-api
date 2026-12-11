@@ -45,9 +45,7 @@ class StartNoneEventHandler:
         from app.models.case import BpmCase
         from app.services.fsm import set_case_status
 
-        stmt = select(BpmCase).where(
-            BpmCase.idcase == case_id, BpmCase.idwf == idwf
-        )
+        stmt = select(BpmCase).where(BpmCase.idcase == case_id, BpmCase.idwf == idwf)
         case = (await service.db.execute(stmt)).scalar_one_or_none()
         if case is not None:
             set_case_status(case, "open")
@@ -322,9 +320,7 @@ class EndErrorEventHandler:
         from app.models.case import BpmCase
         from app.services.fsm import set_case_status
 
-        stmt = select(BpmCase).where(
-            BpmCase.idcase == case_id, BpmCase.idwf == idwf
-        )
+        stmt = select(BpmCase).where(BpmCase.idcase == case_id, BpmCase.idwf == idwf)
         case = (await service.db.execute(stmt)).scalar_one_or_none()
         if case is not None:
             set_case_status(case, "canceled")
@@ -373,14 +369,13 @@ class EndTerminateEventHandler:
         """Cancel all active tokens and mark the case as terminated.
 
         Mirrors legacy ``run_EndTerminateEvent()`` (start_end_helper.php:249-277):
-         - cancel every active token (user/waiting/pending/open) with terminate metadata,
+         - cancel every active token (user/waiting/pending) with terminate metadata,
          - archive the case row (skipped here — no BpmCaseArchive table yet),
          - delete the case from live tables.
 
         For v1 compat: we mark the case status 'terminated' and cancel tokens but keep
         the case row for audit purposes; full deletion/archival is a follow-up.
         """
-        from app.models.case import BpmCase
         from app.models.token import Token as _Token
 
         idwf = token.idwf
@@ -394,7 +389,7 @@ class EndTerminateEventHandler:
         stmt = sa.select(_Token).where(
             _Token.idwf == idwf,
             _Token.case_id == case_id,
-            _Token.status.in_(["user", "waiting", "pending", "open"]),
+            _Token.status.in_(["user", "waiting", "pending"]),
         )
         result = await service.db.execute(stmt)  # type: ignore[misc]
         active_tokens = result.scalars().all()
